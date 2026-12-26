@@ -170,7 +170,7 @@
   .btn-logout:hover { background: rgba(184,82,82,0.12); color: #F4A0A0; border-color: rgba(184,82,82,0.25); }
 
   /* ===== CONTENIDO ===== */
-  .main-content { margin-left: 245px; flex: 1; padding: 32px 36px; min-height: 100vh; position: relative; }
+  .main-content { margin-left: 245px; flex: 1; min-width: 0; padding: 32px 36px; min-height: 100vh; position: relative; }
   .main-content::before {
     content: 'PRAIA'; position: absolute; top: 32px; right: 36px; z-index: 5;
     font-family: 'Playfair Display', serif; font-size: 28px; font-weight: 500;
@@ -371,6 +371,21 @@
   @media (max-width: 600px) {
     .grid-2, .grid-3, .form-row, .form-row-3 { grid-template-columns: 1fr; }
   }
+
+  /* ===== GANANCIAS: PERSONAL A MOSTRAR ===== */
+  #gananciaMetricasAdmin { width: 100%; }
+  .ganancia-paneles { width: 100%; min-width: 0; }
+  .personal-check { display: flex; flex-wrap: wrap; gap: 10px; }
+  .personal-check label {
+    display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+    padding: 8px 14px; border: 1px solid var(--border); border-radius: var(--radius-pill);
+    font-size: 13px; color: var(--text); background: var(--white); user-select: none;
+  }
+  .personal-check label:has(input:checked) { background: var(--terra-pale); border-color: var(--terra-mid); }
+  .personal-check input { width: 16px; height: 16px; accent-color: var(--terra); cursor: pointer; }
+  .tabla-diaria th, .tabla-diaria td { white-space: nowrap; }
+  .tabla-diaria .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .tabla-diaria tfoot td { padding: 11px 16px; font-weight: 700; border-top: 2px solid var(--terra-light); }
 
   /* ===== UTILS ===== */
   .separator { height: 1px; background: var(--border); margin: 20px 0; }
@@ -1548,17 +1563,27 @@
 
         <!-- Métricas de rendimiento (solo admin) -->
         <div class="admin-only" id="gananciaMetricasAdmin">
-          <div class="card mt-16">
-            <div class="card-title">Rendimiento del Período</div>
-            <div id="gananciaRankingContainer"></div>
-          </div>
-          <div class="card mt-16">
-            <div class="card-title">Detalle por Día</div>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>Fecha</th><th>Maritza Navarro</th><th>Mary Pita</th><th>Genesis Pita</th><th>Total Día</th></tr></thead>
-                <tbody id="tablaGananciaDiaria"></tbody>
-              </table>
+          <div class="ganancia-paneles">
+            <div class="card mt-16">
+              <div class="flex-between" style="margin-bottom:14px">
+                <div class="card-title" style="margin:0">Personal a mostrar</div>
+                <button class="btn btn-outline btn-sm" onclick="mostrarTodoPersonalGanancias()">Marcar todos</button>
+              </div>
+              <div class="personal-check" id="gananciaPersonalCheck"></div>
+            </div>
+            <div class="card mt-16">
+              <div class="card-title">Rendimiento del Período</div>
+              <div id="gananciaRankingContainer"></div>
+            </div>
+            <div class="card mt-16">
+              <div class="card-title">Detalle por Día</div>
+              <div class="table-wrap">
+                <table class="tabla-diaria">
+                  <thead id="theadGananciaDiaria"></thead>
+                  <tbody id="tablaGananciaDiaria"></tbody>
+                  <tfoot id="tfootGananciaDiaria"></tfoot>
+                </table>
+              </div>
             </div>
           </div>
         </div>
@@ -2355,6 +2380,27 @@ var productosProvisionales = cargarDato('praia_productos_provisionales', []);
 var respaldoAutomatico = cargarDato('praia_respaldo_automatico', { habilitado: false, ultimaFecha: null });
 var serviciosExtra = cargarDato('praia_servicios_extra', []); // servicios personalizados
 
+// Registros y citas guardados con el nombre anterior de una cuenta
+// (p.ej. "Colaborador 3", usuario colaborador_3, hoy "Nancy") pasan al
+// nombre actual, para que cuenten en ganancias, comisiones y rol de pago.
+// Solo cambia nombres que ya no existen y coinciden con un usuario.
+function unificarNombresAnteriores() {
+  const norm = t => String(t || '').toLowerCase().normalize('NFD')
+    .replace(/[^a-z0-9]/g, '').replace(/^colaboradora/, 'colaborador');
+  const actuales = new Set(Object.values(usuarios).map(u => u.nombre));
+  const porUsuario = {};
+  Object.entries(usuarios).forEach(([k, u]) => {
+    if (u.rol === 'Colaboradora') porUsuario[norm(k)] = u.nombre;
+  });
+  const corregir = (item, campo) => {
+    const n = item && item[campo];
+    if (n && !actuales.has(n) && porUsuario[norm(n)]) item[campo] = porUsuario[norm(n)];
+  };
+  registros.forEach(r => corregir(r, 'empleada'));
+  citas.forEach(c => { corregir(c, 'colaboradora'); corregir(c, 'empleada'); });
+}
+unificarNombresAnteriores();
+
 function getServiciosAll() {
   return [...SERVICIOS, ...serviciosExtra.map(s => s.nombre)];
 }
@@ -2622,6 +2668,8 @@ async function sincronizarDesdeFirestore() {
   // Esperar a que se completen TODAS las descargas
   await Promise.all(promesas);
   console.log('✅ Todos los datos descargados desde Firebase');
+
+  unificarNombresAnteriores();
 
   // 4️⃣ Renderizar INMEDIATAMENTE - los datos ya están en memoria
   console.log('🔄 Re-renderizando vistas...');
@@ -4905,6 +4953,41 @@ function getFechasPeriodo() {
   return { desde, hasta };
 }
 
+// ----- Personal a mostrar (lista de casillas) -----
+// Solo se guarda a quién se OCULTÓ, así cualquier colaboradora nueva
+// aparece marcada automáticamente. Es una preferencia de este equipo:
+// no se sincroniza con Firebase.
+const CLAVE_PERSONAL_OCULTO = 'praia_ganancias_personal_oculto';
+
+function escHtml(t) {
+  return String(t).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+}
+
+// Personal registrado + cualquier otro nombre que tenga ventas en el
+// período (vendedor, cuentas eliminadas o registros sin colaboradora),
+// para que ningún monto quede sin dueño visible.
+function getPersonalGanancias(regs) {
+  const lista = EMPLEADAS.map(n => ({ clave: n, etiqueta: n, registrada: true }));
+  [...new Set(regs.map(r => r.empleada || ''))]
+    .filter(n => !EMPLEADAS.includes(n))
+    .sort()
+    .forEach(n => lista.push({ clave: n, etiqueta: n || 'Sin asignar', registrada: false }));
+  return lista;
+}
+
+function cambiarPersonalGanancias(chk) {
+  const ocultos = new Set(cargarDato(CLAVE_PERSONAL_OCULTO, []));
+  if (chk.checked) ocultos.delete(chk.dataset.persona);
+  else ocultos.add(chk.dataset.persona);
+  guardarDato(CLAVE_PERSONAL_OCULTO, [...ocultos]);
+  renderGanancias();
+}
+
+function mostrarTodoPersonalGanancias() {
+  guardarDato(CLAVE_PERSONAL_OCULTO, []);
+  renderGanancias();
+}
+
 function renderGanancias() {
   const esAdmin = sesionActual?.rol === 'Administrador';
   const periodo = document.getElementById('gananciaPeriodo')?.value || 'semana';
@@ -5006,13 +5089,25 @@ function renderGanancias() {
 
   // Ranking (admin)
   if (esAdmin) {
-    const datosRanking = empleadas.map(e => ({
-      nombre: e,
-      total: regsDelPeriodo.filter(r => r.empleada === e).reduce((a,r) => a+r.precio, 0),
-      cantidad: regsDelPeriodo.filter(r => r.empleada === e).length
-    })).sort((a,b) => b.total - a.total);
+    const personal = getPersonalGanancias(regsDelPeriodo);
+    const ocultos  = new Set(cargarDato(CLAVE_PERSONAL_OCULTO, []));
+    const visibles = personal.filter(p => !ocultos.has(p.clave));
+    const regsDe   = p => regsDelPeriodo.filter(r => (r.empleada || '') === p.clave);
+    const sumar    = regs => regs.reduce((a,r) => a + r.precio, 0);
 
-    const maxTotal = datosRanking[0]?.total || 1;
+    const chk = document.getElementById('gananciaPersonalCheck');
+    if (chk) chk.innerHTML = personal.map(p => `
+      <label><input type="checkbox" data-persona="${escHtml(p.clave)}" ${ocultos.has(p.clave) ? '' : 'checked'} onchange="cambiarPersonalGanancias(this)"> ${escHtml(p.etiqueta)}</label>`).join('');
+
+    // Primero el personal registrado (con medallas); al final, los demás
+    const datosRanking = visibles.map(p => ({
+      nombre: p.etiqueta,
+      registrada: p.registrada,
+      total: sumar(regsDe(p)),
+      cantidad: regsDe(p).length
+    })).sort((a,b) => (b.registrada - a.registrada) || (b.total - a.total));
+
+    const maxTotal = Math.max(0, ...datosRanking.map(d => d.total)) || 1;
     const colores = ['var(--terra)', '#5A9970', '#3A5A90'];
     const medallas = ['🥇','🥈','🥉'];
     const colorDefault = '#9B9186';
@@ -5021,15 +5116,15 @@ function renderGanancias() {
     // medallas), se muestra un distintivo circular numerado en vez de
     // "undefined", para que el ranking escale bien sin importar cuántas
     // colaboradoras se agreguen al sistema.
-    const posicionBadge = (i) => medallas[i]
+    const posicionBadge = (i) => medallas[i] && datosRanking[i].registrada
       ? `<span style="font-size:16px">${medallas[i]}</span>`
-      : `<span style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--border);color:var(--text-muted);font-size:10px;font-weight:700">${i+1}</span>`;
+      : `<span style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--border);color:var(--text-muted);font-size:10px;font-weight:700">${datosRanking[i].registrada ? i+1 : '–'}</span>`;
 
     const rc = document.getElementById('gananciaRankingContainer');
     if (rc) rc.innerHTML = datosRanking.map((d, i) => `
       <div style="margin-bottom:14px">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
-          <span style="font-weight:600;display:inline-flex;align-items:center;gap:8px">${posicionBadge(i)} ${d.nombre}</span>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:2px 12px;margin-bottom:4px">
+          <span style="font-weight:600;display:inline-flex;align-items:center;gap:8px">${posicionBadge(i)} ${escHtml(d.nombre)}</span>
           <span style="color:var(--text-muted);font-size:13px">${d.cantidad} servicios/ventas · <strong style="color:${colores[i] || colorDefault}">$${d.total.toFixed(2)}</strong></span>
         </div>
         <div style="background:var(--border);border-radius:10px;height:10px;overflow:hidden">
@@ -5037,17 +5132,21 @@ function renderGanancias() {
         </div>
       </div>`).join('');
 
-    // Tabla diaria
-    const fechas = [...new Set(regsDelPeriodo.map(r => r.fecha))].sort();
+    // Tabla diaria: encabezado, filas y totales salen de la misma lista
+    const regsVisibles = regsDelPeriodo.filter(r => !ocultos.has(r.empleada || ''));
+    const fechas = [...new Set(regsVisibles.map(r => r.fecha))].sort();
+    const tituloTotal = visibles.length === personal.length ? 'Total Día' : 'Total seleccionado';
+    const thd = document.getElementById('theadGananciaDiaria');
     const tbd = document.getElementById('tablaGananciaDiaria');
+    const tfd = document.getElementById('tfootGananciaDiaria');
+    if (thd) thd.innerHTML = `<tr><th>Fecha</th>${visibles.map(p => `<th class="num">${escHtml(p.etiqueta)}</th>`).join('')}<th class="num">${tituloTotal}</th></tr>`;
     if (tbd) tbd.innerHTML = fechas.length ? fechas.map(f => {
-      const cols = empleadas.map(e => {
-        const tot = regsDelPeriodo.filter(r => r.empleada===e && r.fecha===f).reduce((a,r)=>a+r.precio,0);
-        return `<td>$${tot.toFixed(2)}</td>`;
-      }).join('');
-      const totDia = regsDelPeriodo.filter(r => r.fecha===f).reduce((a,r)=>a+r.precio,0);
-      return `<tr><td>${f}</td>${cols}<td><strong>$${totDia.toFixed(2)}</strong></td></tr>`;
-    }).join('') : '<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--text-faint)">Sin datos</td></tr>';
+      const cols = visibles.map(p => `<td class="num">$${sumar(regsDe(p).filter(r => r.fecha === f)).toFixed(2)}</td>`).join('');
+      return `<tr><td>${f}</td>${cols}<td class="num"><strong>$${sumar(regsVisibles.filter(r => r.fecha === f)).toFixed(2)}</strong></td></tr>`;
+    }).join('') : `<tr><td colspan="${visibles.length + 2}" style="text-align:center;padding:20px;color:var(--text-faint)">${visibles.length ? 'Sin datos' : 'Marca al menos una persona'}</td></tr>`;
+    if (tfd) tfd.innerHTML = fechas.length
+      ? `<tr><td>Total</td>${visibles.map(p => `<td class="num">$${sumar(regsDe(p)).toFixed(2)}</td>`).join('')}<td class="num">$${sumar(regsVisibles).toFixed(2)}</td></tr>`
+      : '';
   }
 }
 
